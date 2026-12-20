@@ -1,0 +1,11 @@
+{
+  "name": "html-to-ppt",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Extensão Chrome/Edge para exportar apresentações HTML para PowerPoint (.pptx) editável.",
+  "scripts": {
+    "test": "node --test"
+  }
+}
+

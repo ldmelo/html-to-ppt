@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HTML para PowerPoint</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <header class="header">
+    <div class="brand">
+      <img src="../icons/icon48.png" alt="" class="logo" width="28" height="28" />
+      <div>
+        <h1>HTML para PowerPoint</h1>
+        <p class="subtitle">Exportação editável (.pptx)</p>
+      </div>
+    </div>
+  </header>
+
+  <main class="content">
+    <section id="bannerRestricted" class="banner banner-error hidden">
+      <strong>Página não suportada</strong>
+      <p>Abra uma apresentação HTML em uma aba normal (http://, https:// ou arquivo local .html) para exportar.</p>
+    </section>
+
+    <section id="bannerFileAccess" class="banner banner-warning hidden">
+      <strong>Permissão necessária para arquivo local</strong>
+      <p>Para exportar arquivos <code>file://</code>:</p>
+      <ol>
+        <li>Clique no botão abaixo para abrir os detalhes da extensão.</li>
+        <li>Ative <strong>Permitir acesso a URLs de arquivo</strong> e recarregue a aba.</li>
+      </ol>
+      <button type="button" id="openExtSettingsBtn" class="btn btn-secondary">
+        Abrir configurações da extensão
+      </button>
+    </section>
+
+    <section id="statusCard" class="status-card hidden">
+      <div class="status-row">
+        <span class="status-dot"></span>
+        <span id="deckTitle" class="deck-title">Carregando...</span>
+      </div>
+      <div class="status-meta">
+        <span id="slideCountBadge" class="badge">0 slides</span>
+        <span id="controlsBadge" class="badge badge-soft hidden">Controles detectados</span>
+      </div>
+    </section>
+
+    <section id="bannerNarrow" class="banner banner-info hidden">
+      <strong>Janela estreita detectada</strong>
+      <p>A largura atual é menor que 1024px. Maximize a janela para evitar que a apresentação seja exportada em layout mobile.</p>
+    </section>
+
+    <form id="exportForm" class="options hidden">
+      <label class="checkbox-row">
+        <input type="checkbox" id="keepControls" checked />
+        <span class="checkbox-text">
+          <strong>Manter controles da apresentação</strong>
+          <small>Preserva botões de navegação com ações nativas no PowerPoint (Anterior, Próximo, Início e Sair da tela cheia).</small>
+        </span>
+      </label>
+
+      <label class="checkbox-row">
+        <input type="checkbox" id="includeModals" checked />
+        <span class="checkbox-text">
+          <strong>Incluir modais como slides extras</strong>
+          <small>Duplica o slide com cada modal único aberto e vincula os gatilhos e o botão fechar (X).</small>
+        </span>
+      </label>
+
+      <div class="field">
+        <label for="aspectMode" class="field-label">Proporção do slide</label>
+        <select id="aspectMode" class="select">
+          <option value="16:9" selected>Widescreen 16:9 (padrão)</option>
+          <option value="viewport">Proporção da aba atual</option>
+        </select>
+      </div>
+
+      <details class="advanced">
+        <summary>Opções avançadas</summary>
+        <div class="advanced-body">
+          <div class="field">
+            <label for="customSelector" class="field-label">Seletor CSS dos slides (opcional)</label>
+            <input type="text" id="customSelector" class="input" placeholder="Ex.: section.slide, [data-slide]" />
+          </div>
+          <div class="field">
+            <label for="fileName" class="field-label">Nome do arquivo</label>
+            <input type="text" id="fileName" class="input" placeholder="apresentacao.pptx" />
+          </div>
+        </div>
+      </details>
+
+      <button type="submit" id="exportBtn" class="btn btn-primary">
+        Exportar para PowerPoint (.pptx)
+      </button>
+    </form>
+
+    <section id="progressBox" class="progress-box hidden">
+      <div class="progress-text" id="progressText">Preparando exportação...</div>
+      <div class="progress-track">
+        <div class="progress-bar" id="progressBar"></div>
+      </div>
+    </section>
+
+    <section id="resultBox" class="banner banner-success hidden"></section>
+    <section id="errorBox" class="banner banner-error hidden"></section>
+  </main>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>
+
