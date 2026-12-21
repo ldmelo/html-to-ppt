@@ -5,6 +5,7 @@
   "description": "Exporta apresentações em HTML da aba ativa para arquivos PowerPoint (.pptx) nativos e editáveis.",
   "minimum_chrome_version": "103",
   "permissions": ["activeTab", "scripting"],
+  "host_permissions": ["<all_urls>"],
   "action": {
     "default_title": "Exportar HTML para PowerPoint",
     "default_popup": "popup/popup.html",

@@ -304,3 +304,119 @@ test('asymmetric border on sharp card (borderRadius 0) falls back to prstGeom re
   assert.ok(leftBorderMatch[0].includes('<a:prstGeom prst="rect">'), 'Expected sharp asymmetric border to use rect');
   assert.equal(leftBorderMatch[0].includes('<a:custGeom>'), false);
 });
+
+test('generatePptx embeds HD PNG and JPEG images directly at exact coordinates with crop, radius, shadow and opacity', async () => {
+  // Minimal valid 1x1 JPEG data URL
+  const TINY_JPG =
+    'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=';
+
+  const bytes = await generatePptx({
+    title: 'Deck com Imagens HD',
+    aspectMode: '16:9',
+    viewport: { width: 1280, height: 720 },
+    slides: [
+      {
+        index: 1,
+        background: { color: { hex: 'FFFFFF', alpha: 1 } },
+        elements: [
+          {
+            type: 'image',
+            name: 'Hero Empreendimento',
+            x: 100,
+            y: 80,
+            width: 500,
+            height: 300,
+            dataUrl: TINY_JPG,
+            crop: { l: 10000, t: 0, r: 10000, b: 0 },
+            borderRadius: 14,
+            isCircle: false,
+            borders: {
+              top: { width: 2, style: 'solid', color: { hex: '079D56', alpha: 1 } },
+              right: { width: 2, style: 'solid', color: { hex: '079D56', alpha: 1 } },
+              bottom: { width: 2, style: 'solid', color: { hex: '079D56', alpha: 1 } },
+              left: { width: 2, style: 'solid', color: { hex: '079D56', alpha: 1 } },
+            },
+            shadow: { offsetX: 0, offsetY: 8, blur: 22, spread: 0, color: { hex: '17261F', alpha: 0.16 } },
+            opacity: 0.85,
+          },
+          {
+            type: 'image',
+            name: 'Avatar Circular',
+            x: 700,
+            y: 80,
+            width: 120,
+            height: 120,
+            dataUrl: TINY_PNG,
+            isCircle: true,
+            borderRadius: 60,
+            opacity: 1,
+          },
+          {
+            type: 'image',
+            name: 'Hero Repetido',
+            x: 700,
+            y: 260,
+            width: 200,
+            height: 120,
+            dataUrl: TINY_JPG, // duplicate JPEG must be deduplicated
+            opacity: 1,
+          },
+          {
+            type: 'image',
+            name: 'Imagem Fallback Sem Dados',
+            x: 100,
+            y: 420,
+            width: 200,
+            height: 120,
+            dataUrl: null, // gracefully falls back to placeholder
+          },
+        ],
+      },
+    ],
+  });
+
+  const entries = readZipEntries(bytes);
+  const decoder = new TextDecoder();
+
+  // Both jpg and png stored uncompressed, and duplicate JPEG deduplicated
+  assert.ok(entries.has('ppt/media/image1.jpg'), 'Missing embedded JPEG media');
+  assert.ok(entries.has('ppt/media/image2.png'), 'Missing embedded PNG media');
+  assert.equal(entries.has('ppt/media/image3.jpg'), false, 'Duplicate JPEG should be deduplicated');
+  assert.equal(entries.get('ppt/media/image1.jpg').method, 0, 'JPEG should be stored uncompressed');
+  assert.equal(entries.get('ppt/media/image2.png').method, 0, 'PNG should be stored uncompressed');
+
+  // Verify every XML entry is well-formed
+  for (const [name, entry] of entries.entries()) {
+    if (name.endsWith('.xml') || name.endsWith('.rels')) {
+      assertWellFormedXml(decoder.decode(entry.data), name);
+    }
+  }
+
+  // [Content_Types].xml declares both jpg and png
+  const contentTypes = decoder.decode(entries.get('[Content_Types].xml').data);
+  assert.ok(contentTypes.includes('<Default Extension="jpg" ContentType="image/jpeg"/>'));
+  assert.ok(contentTypes.includes('<Default Extension="png" ContentType="image/png"/>'));
+
+  // Slide 1 XML checks
+  const s1Xml = decoder.decode(entries.get('ppt/slides/slide1.xml').data);
+  const s1Rels = decoder.decode(entries.get('ppt/slides/_rels/slide1.xml.rels').data);
+  assert.ok(s1Rels.includes('Target="../media/image1.jpg"'));
+  assert.ok(s1Rels.includes('Target="../media/image2.png"'));
+
+  // Hero picture has alphaModFix, srcRect crop, roundRect, border ln, and outerShdw
+  const heroPic = s1Xml.match(/<p:pic>[\s\S]*?name="Hero Empreendimento"[\s\S]*?<\/p:pic>/);
+  assert.ok(heroPic, 'Missing Hero Empreendimento <p:pic>');
+  assert.ok(heroPic[0].includes('<a:alphaModFix amt="85000"/>'), 'Missing opacity alphaModFix');
+  assert.ok(heroPic[0].includes('<a:srcRect l="10000" t="0" r="10000" b="0"/>'), 'Missing srcRect crop');
+  assert.ok(heroPic[0].includes('<a:prstGeom prst="roundRect">'), 'Missing roundRect clipping');
+  assert.ok(heroPic[0].includes('<a:ln w='), 'Missing image border line');
+  assert.ok(heroPic[0].includes('<a:outerShdw '), 'Missing image outer shadow');
+
+  // Avatar picture uses ellipse clipping
+  const avatarPic = s1Xml.match(/<p:pic>[\s\S]*?name="Avatar Circular"[\s\S]*?<\/p:pic>/);
+  assert.ok(avatarPic, 'Missing Avatar Circular <p:pic>');
+  assert.ok(avatarPic[0].includes('<a:prstGeom prst="ellipse">'), 'Missing ellipse clipping on circular image');
+
+  // Fallback image without dataUrl emitted as editable placeholder
+  assert.ok(s1Xml.includes('inclua sua imagem aqui'), 'Missing placeholder fallback when dataUrl is null');
+});

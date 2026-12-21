@@ -108,3 +108,81 @@ test('canConvertSvgToNative distinguishes simple shape/text SVGs from complex pa
   // Empty SVG
   assert.equal(H.canConvertSvgToNative({ tagNames: [], hasUrlPaint: false }), false);
 });
+
+test('parseCssBackgroundUrl extracts url() values and ignores gradients and none', () => {
+  assert.equal(H.parseCssBackgroundUrl('none'), null);
+  assert.equal(H.parseCssBackgroundUrl('linear-gradient(180deg, #fff, #000)'), null);
+  assert.equal(H.parseCssBackgroundUrl('url("https://cdn.example.com/photo.jpg")'), 'https://cdn.example.com/photo.jpg');
+  assert.equal(H.parseCssBackgroundUrl("url('assets/bg.png')"), 'assets/bg.png');
+  assert.equal(H.parseCssBackgroundUrl('url(data:image/png;base64,AAAA)'), 'data:image/png;base64,AAAA');
+  assert.equal(
+    H.parseCssBackgroundUrl('linear-gradient(rgba(0,0,0,0.2), rgba(0,0,0,0.2)), url("https://example.com/hero.webp")'),
+    'https://example.com/hero.webp'
+  );
+});
+
+test('computeImagePlacement handles contain, cover, fill and object-position accurately', () => {
+  // contain: 2000x1000 image inside 200x200 box -> 200x100 centered vertically
+  const containCenter = H.computeImagePlacement({
+    boxX: 10,
+    boxY: 20,
+    boxWidth: 200,
+    boxHeight: 200,
+    naturalWidth: 2000,
+    naturalHeight: 1000,
+    objectFit: 'contain',
+    objectPosition: '50% 50%',
+  });
+  assert.deepEqual(containCenter, { x: 10, y: 70, width: 200, height: 100, crop: null });
+
+  // contain with bottom alignment
+  const containBottom = H.computeImagePlacement({
+    boxX: 10,
+    boxY: 20,
+    boxWidth: 200,
+    boxHeight: 200,
+    naturalWidth: 2000,
+    naturalHeight: 1000,
+    objectFit: 'contain',
+    objectPosition: 'center bottom',
+  });
+  assert.deepEqual(containBottom, { x: 10, y: 120, width: 200, height: 100, crop: null });
+
+  // cover: 2000x1000 image inside 200x200 box -> scales to 400x200, crops 25% left and 25% right
+  const coverCenter = H.computeImagePlacement({
+    boxX: 0,
+    boxY: 0,
+    boxWidth: 200,
+    boxHeight: 200,
+    naturalWidth: 2000,
+    naturalHeight: 1000,
+    objectFit: 'cover',
+    objectPosition: '50% 50%',
+  });
+  assert.deepEqual(coverCenter, { x: 0, y: 0, width: 200, height: 200, crop: { l: 25000, t: 0, r: 25000, b: 0 } });
+
+  // cover aligned left -> crops 0 left and 50% right
+  const coverLeft = H.computeImagePlacement({
+    boxX: 0,
+    boxY: 0,
+    boxWidth: 200,
+    boxHeight: 200,
+    naturalWidth: 2000,
+    naturalHeight: 1000,
+    objectFit: 'cover',
+    objectPosition: 'left center',
+  });
+  assert.deepEqual(coverLeft, { x: 0, y: 0, width: 200, height: 200, crop: { l: 0, t: 0, r: 50000, b: 0 } });
+
+  // fill: fills full box with no crop
+  const fillRes = H.computeImagePlacement({
+    boxX: 5,
+    boxY: 15,
+    boxWidth: 300,
+    boxHeight: 120,
+    naturalWidth: 1000,
+    naturalHeight: 1000,
+    objectFit: 'fill',
+  });
+  assert.deepEqual(fillRes, { x: 5, y: 15, width: 300, height: 120, crop: null });
+});

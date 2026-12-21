@@ -145,7 +145,8 @@
     const bgImg = cs.backgroundImage && cs.backgroundImage !== 'none' ? cs.backgroundImage : '';
     const linearGradient = bgImg ? H.parseLinearGradient(bgImg) : null;
     const radialGradient = !linearGradient && bgImg ? H.parseRadialGradient(bgImg) : null;
-    return { fillColor, linearGradient, radialGradient };
+    const imageUrl = bgImg ? H.parseCssBackgroundUrl(bgImg) : null;
+    return { fillColor, linearGradient, radialGradient, imageUrl };
   }
 
   function hasVisualBox(cs, bg, borders, shadow) {
@@ -368,6 +369,273 @@
     };
   }
 
+  const MAX_RASTER_DIM = 4096;
+  const NATIVE_PPTX_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/gif']);
+  const imageCaptureCache = new Map();
+
+  function getDataUrlMime(dataUrl) {
+    if (!dataUrl || typeof dataUrl !== 'string') return '';
+    const match = dataUrl.match(/^data:([^;,]+)/i);
+    return match ? match[1].trim().toLowerCase() : '';
+  }
+
+  function blobToDataUrl(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : null);
+      reader.onerror = () => reject(reader.error || new Error('FileReader failed'));
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  function rasterizeDrawableToPng(drawable, naturalW, naturalH) {
+    const w = Math.max(1, Math.round(naturalW || 0));
+    const h = Math.max(1, Math.round(naturalH || 0));
+    if (!(w > 0 && h > 0)) return null;
+    const scale = Math.min(1, MAX_RASTER_DIM / Math.max(w, h));
+    const cw = Math.max(1, Math.round(w * scale));
+    const ch = Math.max(1, Math.round(h * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = cw;
+    canvas.height = ch;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(drawable, 0, 0, cw, ch);
+    return canvas.toDataURL('image/png');
+  }
+
+  function loadImageFromSrc(src) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = reject;
+      img.src = src;
+    });
+  }
+
+  async function blobToHdCapture(blob) {
+    const mime = (blob.type || '').split(';')[0].trim().toLowerCase();
+    if (NATIVE_PPTX_IMAGE_MIME.has(mime)) {
+      const dataUrl = await blobToDataUrl(blob);
+      let naturalWidth = 0;
+      let naturalHeight = 0;
+      if (typeof createImageBitmap === 'function') {
+        try {
+          const bmp = await createImageBitmap(blob);
+          naturalWidth = bmp.width;
+          naturalHeight = bmp.height;
+          if (typeof bmp.close === 'function') bmp.close();
+        } catch (_) {}
+      }
+      return { dataUrl, sourceUrl: null, naturalWidth, naturalHeight };
+    }
+
+    // Non-native format (WebP, AVIF, SVG, BMP, etc.) -> lossless HD PNG at native dimensions
+    if (typeof createImageBitmap === 'function' && mime !== 'image/svg+xml') {
+      try {
+        const bmp = await createImageBitmap(blob);
+        const dataUrl = rasterizeDrawableToPng(bmp, bmp.width, bmp.height);
+        const nw = bmp.width;
+        const nh = bmp.height;
+        if (typeof bmp.close === 'function') bmp.close();
+        if (dataUrl) return { dataUrl, sourceUrl: null, naturalWidth: nw, naturalHeight: nh };
+      } catch (_) {}
+    }
+
+    const objUrl = URL.createObjectURL(blob);
+    try {
+      const img = await loadImageFromSrc(objUrl);
+      const nw = img.naturalWidth || img.width || 0;
+      const nh = img.naturalHeight || img.height || 0;
+      const dataUrl = rasterizeDrawableToPng(img, nw, nh);
+      if (dataUrl) return { dataUrl, sourceUrl: null, naturalWidth: nw, naturalHeight: nh };
+    } finally {
+      URL.revokeObjectURL(objUrl);
+    }
+    return null;
+  }
+
+  async function fetchUrlAsHdCapture(resolvedUrl) {
+    try {
+      const res = await fetch(resolvedUrl, { credentials: 'include' });
+      if (!res.ok) return null;
+      const blob = await res.blob();
+      if (!blob || blob.size === 0) return null;
+      return await blobToHdCapture(blob);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function resolveAbsoluteUrl(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return '';
+    try {
+      return new URL(rawUrl, document.baseURI).href;
+    } catch (_) {
+      return rawUrl;
+    }
+  }
+
+  async function captureImageAsDataUrl(imgEl) {
+    if (!imgEl || !imgEl.complete || !(imgEl.naturalWidth > 0 && imgEl.naturalHeight > 0)) {
+      return null;
+    }
+    const naturalWidth = imgEl.naturalWidth;
+    const naturalHeight = imgEl.naturalHeight;
+    const rawSrc = imgEl.currentSrc || imgEl.getAttribute('src') || '';
+    if (!rawSrc) return null;
+
+    const cacheKey = `img:${rawSrc}`;
+    if (imageCaptureCache.has(cacheKey)) {
+      const cached = imageCaptureCache.get(cacheKey);
+      return cached ? { ...cached, naturalWidth: cached.naturalWidth || naturalWidth, naturalHeight: cached.naturalHeight || naturalHeight } : null;
+    }
+
+    let result = null;
+    if (rawSrc.startsWith('data:')) {
+      const mime = getDataUrlMime(rawSrc);
+      if (NATIVE_PPTX_IMAGE_MIME.has(mime)) {
+        result = { dataUrl: rawSrc, sourceUrl: null, naturalWidth, naturalHeight };
+      } else {
+        try {
+          const dataUrl = rasterizeDrawableToPng(imgEl, naturalWidth, naturalHeight);
+          if (dataUrl) result = { dataUrl, sourceUrl: null, naturalWidth, naturalHeight };
+        } catch (_) {}
+      }
+    } else {
+      const resolvedUrl = resolveAbsoluteUrl(rawSrc);
+      // 1. Prefer fetching original bytes (preserves full HD PNG/JPEG/GIF without recompression)
+      const fetched = await fetchUrlAsHdCapture(resolvedUrl);
+      if (fetched && fetched.dataUrl) {
+        result = {
+          dataUrl: fetched.dataUrl,
+          sourceUrl: null,
+          naturalWidth: fetched.naturalWidth || naturalWidth,
+          naturalHeight: fetched.naturalHeight || naturalHeight,
+        };
+      }
+
+      // 2. Fallback: draw loaded <img> to offscreen canvas at full native resolution
+      if (!result) {
+        try {
+          const dataUrl = rasterizeDrawableToPng(imgEl, naturalWidth, naturalHeight);
+          if (dataUrl) {
+            result = { dataUrl, sourceUrl: null, naturalWidth, naturalHeight };
+          }
+        } catch (_) {
+          // Canvas tainted by cross-origin image -> defer to extension popup with host_permissions
+          if (/^https?:\/\//i.test(resolvedUrl)) {
+            result = { dataUrl: null, sourceUrl: resolvedUrl, naturalWidth, naturalHeight };
+          }
+        }
+      }
+    }
+
+    imageCaptureCache.set(cacheKey, result);
+    return result;
+  }
+
+  async function captureUrlAsDataUrl(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return null;
+    const cacheKey = `url:${rawUrl}`;
+    if (imageCaptureCache.has(cacheKey)) {
+      return imageCaptureCache.get(cacheKey);
+    }
+
+    let result = null;
+    if (rawUrl.startsWith('data:')) {
+      const mime = getDataUrlMime(rawUrl);
+      try {
+        const img = await loadImageFromSrc(rawUrl);
+        const nw = img.naturalWidth || img.width || 0;
+        const nh = img.naturalHeight || img.height || 0;
+        if (NATIVE_PPTX_IMAGE_MIME.has(mime)) {
+          result = { dataUrl: rawUrl, sourceUrl: null, naturalWidth: nw, naturalHeight: nh };
+        } else {
+          const dataUrl = rasterizeDrawableToPng(img, nw, nh);
+          if (dataUrl) result = { dataUrl, sourceUrl: null, naturalWidth: nw, naturalHeight: nh };
+        }
+      } catch (_) {
+        if (NATIVE_PPTX_IMAGE_MIME.has(mime)) {
+          result = { dataUrl: rawUrl, sourceUrl: null, naturalWidth: 0, naturalHeight: 0 };
+        }
+      }
+    } else {
+      const resolvedUrl = resolveAbsoluteUrl(rawUrl);
+      const fetched = await fetchUrlAsHdCapture(resolvedUrl);
+      if (fetched && fetched.dataUrl) {
+        result = fetched;
+      } else if (/^https?:\/\//i.test(resolvedUrl)) {
+        // Cross-origin CSS background-image -> defer to extension popup
+        result = { dataUrl: null, sourceUrl: resolvedUrl, naturalWidth: 0, naturalHeight: 0 };
+      }
+    }
+
+    imageCaptureCache.set(cacheKey, result);
+    return result;
+  }
+
+  async function emitImageElementFromImg(imgEl, opts) {
+    const { originX, originY, cssScale, elements, domOrderRef, layerPriority, elZ } = opts;
+    if (!imgEl || !isElementDisplayed(imgEl)) return false;
+    const captured = await captureImageAsDataUrl(imgEl);
+    if (!captured || (!captured.dataUrl && !captured.sourceUrl)) return false;
+
+    const r = imgEl.getBoundingClientRect();
+    if (r.width < 0.5 || r.height < 0.5) return false;
+    const ics = getComputedStyle(imgEl);
+    const boxX = r.left - originX;
+    const boxY = r.top - originY;
+    const boxWidth = r.width;
+    const boxHeight = r.height;
+    const objectFit = ics.objectFit || 'fill';
+    const objectPosition = ics.objectPosition || '50% 50%';
+    const placement = H.computeImagePlacement({
+      boxX,
+      boxY,
+      boxWidth,
+      boxHeight,
+      naturalWidth: captured.naturalWidth,
+      naturalHeight: captured.naturalHeight,
+      objectFit,
+      objectPosition,
+    });
+    const borders = parseBorders(ics, cssScale);
+    const shadow = scaleShadow(H.parseBoxShadow(ics.boxShadow), cssScale);
+    const { borderRadius, isCircle } = parseBorderRadius(ics, placement.width, placement.height, cssScale);
+
+    elements.push({
+      type: 'image',
+      name: imgEl.getAttribute('alt') || imgEl.getAttribute('aria-label') || 'Imagem',
+      x: placement.x,
+      y: placement.y,
+      width: placement.width,
+      height: placement.height,
+      crop: placement.crop,
+      dataUrl: captured.dataUrl,
+      sourceUrl: captured.sourceUrl,
+      naturalWidth: captured.naturalWidth,
+      naturalHeight: captured.naturalHeight,
+      objectFit,
+      objectPosition,
+      boxX,
+      boxY,
+      boxWidth,
+      boxHeight,
+      borders,
+      borderRadius,
+      isCircle,
+      shadow,
+      opacity: getEffectiveOpacity(imgEl),
+      layerPriority,
+      zIndex: elZ,
+      domOrder: domOrderRef.value++,
+    });
+    return true;
+  }
+
   async function rasterizeSvgToPng(svgEl, width, height) {
     try {
       const clone = svgEl.cloneNode(true);
@@ -377,7 +645,7 @@
       const w = Math.max(12, Math.round(width));
       const h = Math.max(12, Math.round(height));
       const maxDim = Math.max(w, h, 1);
-      const scale = Math.min(3, Math.max(1.5, 2400 / maxDim));
+      const scale = Math.min(6, Math.max(2, 3840 / maxDim));
       const cw = Math.max(12, Math.round(w * scale));
       const ch = Math.max(12, Math.round(h * scale));
       clone.setAttribute('width', String(cw));
@@ -398,6 +666,8 @@
       canvas.width = cw;
       canvas.height = ch;
       const ctx = canvas.getContext('2d');
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
       return canvas.toDataURL('image/png');
     } catch (_) {
@@ -664,7 +934,18 @@
       }
 
       // 1. Photo slots & <img>
-      if (isElementPhotoSlot(el)) {
+      if (el.tagName === 'IMG') {
+        const emitted = await emitImageElementFromImg(el, {
+          originX,
+          originY,
+          cssScale,
+          elements,
+          domOrderRef,
+          layerPriority,
+          elZ,
+        });
+        if (emitted) return;
+
         const bg = parseBackground(cs);
         const borders = parseBorders(cs, cssScale);
         const shadow = scaleShadow(H.parseBoxShadow(cs.boxShadow), cssScale);
@@ -687,7 +968,111 @@
           zIndex: elZ,
           domOrder: domOrderRef.value++,
         });
+        return;
+      }
+
+      if (isElementPhotoSlot(el)) {
+        const bg = parseBackground(cs);
+        const borders = parseBorders(cs, cssScale);
+        const shadow = scaleShadow(H.parseBoxShadow(cs.boxShadow), cssScale);
+        const { borderRadius, isCircle } = parseBorderRadius(cs, width, height, cssScale);
+
+        const loadedImg = Array.from(el.querySelectorAll('img')).find(
+          (img) => isElementDisplayed(img) && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0
+        );
+        if (loadedImg) {
+          if (hasVisualBox(cs, bg, borders, shadow)) {
+            elements.push({
+              type: 'shape',
+              name: el.className && typeof el.className === 'string' ? el.className.split(' ')[0] : el.tagName,
+              x,
+              y,
+              width,
+              height,
+              fillColor: bg.fillColor,
+              linearGradient: bg.linearGradient,
+              radialGradient: bg.radialGradient,
+              borders,
+              borderRadius,
+              isCircle,
+              shadow,
+              opacity: effOpacity,
+              layerPriority,
+              zIndex: elZ,
+              domOrder: domOrderRef.value++,
+            });
+          }
+          const emitted = await emitImageElementFromImg(loadedImg, {
+            originX,
+            originY,
+            cssScale,
+            elements,
+            domOrderRef,
+            layerPriority,
+            elZ: elZ + 0.05,
+          });
+          if (emitted) return; // Do not descend into upload prompts/action buttons
+        }
+
+        elements.push({
+          type: 'image-placeholder',
+          name: el.getAttribute('aria-label') || el.getAttribute('alt') || 'Imagem',
+          x,
+          y,
+          width,
+          height,
+          fillColor: bg.fillColor,
+          borders,
+          borderRadius,
+          isCircle,
+          shadow,
+          opacity: effOpacity,
+          placeholderText: 'inclua sua imagem aqui',
+          layerPriority,
+          zIndex: elZ,
+          domOrder: domOrderRef.value++,
+        });
         return; // Do not descend into photo slot inner hints/overlays
+      }
+
+      // 1b. <canvas> elements
+      if (el.tagName === 'CANVAS' && el.width > 0 && el.height > 0) {
+        try {
+          const dataUrl = el.toDataURL('image/png');
+          if (dataUrl && dataUrl.length > 32) {
+            const borders = parseBorders(cs, cssScale);
+            const shadow = scaleShadow(H.parseBoxShadow(cs.boxShadow), cssScale);
+            const { borderRadius, isCircle } = parseBorderRadius(cs, width, height, cssScale);
+            elements.push({
+              type: 'image',
+              name: el.getAttribute('aria-label') || 'Canvas',
+              x,
+              y,
+              width,
+              height,
+              crop: null,
+              dataUrl,
+              sourceUrl: null,
+              naturalWidth: el.width,
+              naturalHeight: el.height,
+              objectFit: 'fill',
+              objectPosition: '50% 50%',
+              boxX: x,
+              boxY: y,
+              boxWidth: width,
+              boxHeight: height,
+              borders,
+              borderRadius,
+              isCircle,
+              shadow,
+              opacity: effOpacity,
+              layerPriority,
+              zIndex: elZ,
+              domOrder: domOrderRef.value++,
+            });
+            return;
+          }
+        } catch (_) {}
       }
 
       // 2. <svg>: simple SVGs with shapes/text convert to native editable PowerPoint shapes;
@@ -757,8 +1142,8 @@
       const bg = parseBackground(cs);
       const borders = parseBorders(cs, cssScale);
       const shadow = scaleShadow(H.parseBoxShadow(cs.boxShadow), cssScale);
+      const { borderRadius, isCircle } = parseBorderRadius(cs, width, height, cssScale);
       if (hasVisualBox(cs, bg, borders, shadow)) {
-        const { borderRadius, isCircle } = parseBorderRadius(cs, width, height, cssScale);
         elements.push({
           type: 'shape',
           name: el.className && typeof el.className === 'string' ? el.className.split(' ')[0] : el.tagName,
@@ -778,6 +1163,53 @@
           zIndex: elZ,
           domOrder: domOrderRef.value++,
         });
+      }
+
+      // 3b. CSS background-image: url(...)
+      if (bg.imageUrl) {
+        const bgCap = await captureUrlAsDataUrl(bg.imageUrl);
+        if (bgCap && (bgCap.dataUrl || bgCap.sourceUrl)) {
+          const rawSize = (cs.backgroundSize || 'auto').trim().toLowerCase();
+          const bgFit = rawSize.includes('cover') ? 'cover' : rawSize.includes('contain') ? 'contain' : 'fill';
+          const bgPos = cs.backgroundPosition || '50% 50%';
+          const placement = H.computeImagePlacement({
+            boxX: x,
+            boxY: y,
+            boxWidth: width,
+            boxHeight: height,
+            naturalWidth: bgCap.naturalWidth,
+            naturalHeight: bgCap.naturalHeight,
+            objectFit: bgFit,
+            objectPosition: bgPos,
+          });
+          elements.push({
+            type: 'image',
+            name: el.getAttribute('aria-label') || 'Imagem de fundo',
+            x: placement.x,
+            y: placement.y,
+            width: placement.width,
+            height: placement.height,
+            crop: placement.crop,
+            dataUrl: bgCap.dataUrl,
+            sourceUrl: bgCap.sourceUrl,
+            naturalWidth: bgCap.naturalWidth,
+            naturalHeight: bgCap.naturalHeight,
+            objectFit: bgFit,
+            objectPosition: bgPos,
+            boxX: x,
+            boxY: y,
+            boxWidth: width,
+            boxHeight: height,
+            borders: null,
+            borderRadius,
+            isCircle,
+            shadow: null,
+            opacity: effOpacity,
+            layerPriority,
+            zIndex: elZ + 0.02,
+            domOrder: domOrderRef.value++,
+          });
+        }
       }
 
       // 4. Pseudo-element ::before
@@ -1236,6 +1668,7 @@
   }
 
   async function extract(options = {}) {
+    imageCaptureCache.clear();
     const opts = {
       keepControls: options.keepControls !== false,
       includeModals: options.includeModals !== false,

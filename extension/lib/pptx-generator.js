@@ -27,6 +27,21 @@ const REL_TYPES = {
   image: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/image',
 };
 
+function parseImageDataUrlInfo(dataUrl) {
+  if (!dataUrl || typeof dataUrl !== 'string') {
+    return { ext: 'png', contentType: 'image/png' };
+  }
+  const match = dataUrl.match(/^data:([^;,]+)/i);
+  const mime = match ? match[1].trim().toLowerCase() : 'image/png';
+  if (mime === 'image/jpeg' || mime === 'image/jpg') {
+    return { ext: 'jpg', contentType: 'image/jpeg' };
+  }
+  if (mime === 'image/gif') {
+    return { ext: 'gif', contentType: 'image/gif' };
+  }
+  return { ext: 'png', contentType: 'image/png' };
+}
+
 function base64ToUint8Array(dataUrlOrBase64) {
   const commaIdx = dataUrlOrBase64.indexOf(',');
   const b64 = commaIdx >= 0 ? dataUrlOrBase64.slice(commaIdx + 1) : dataUrlOrBase64;
@@ -491,6 +506,64 @@ function buildImagePlaceholderXml(el, id, metrics, addSlideJumpRel) {
   };
 }
 
+function buildImageXml(el, id, metrics, embedRelId, addSlideJumpRel) {
+  const x = pxToEmuX(el.x, metrics);
+  const y = pxToEmuY(el.y, metrics);
+  const cx = Math.max(1, pxToEmuSize(el.width, metrics));
+  const cy = Math.max(1, pxToEmuSize(el.height, metrics));
+  const opacity = el.opacity == null ? 1 : Math.max(0, Math.min(1, Number(el.opacity)));
+  const hlink = buildHlinkXml(el.linkToSlide, el.controlAction, addSlideJumpRel);
+
+  const blipXml =
+    opacity < 0.999
+      ? `<a:blip r:embed="${embedRelId}"><a:alphaModFix amt="${Math.round(opacity * 100000)}"/></a:blip>`
+      : `<a:blip r:embed="${embedRelId}"/>`;
+
+  let srcRectXml = '';
+  if (el.crop && (el.crop.l > 0 || el.crop.t > 0 || el.crop.r > 0 || el.crop.b > 0)) {
+    const l = Math.max(0, Math.min(99999, Math.round(el.crop.l || 0)));
+    const t = Math.max(0, Math.min(99999, Math.round(el.crop.t || 0)));
+    const r = Math.max(0, Math.min(99999, Math.round(el.crop.r || 0)));
+    const b = Math.max(0, Math.min(99999, Math.round(el.crop.b || 0)));
+    srcRectXml = `<a:srcRect l="${l}" t="${t}" r="${r}" b="${b}"/>`;
+  }
+
+  const geomXml = buildGeomXml(el.isCircle, el.borderRadius || 0, el.width, el.height);
+
+  let lnXml = '';
+  if (el.borders) {
+    const uniformBorder = bordersAreUniform(el.borders) ? el.borders.top : pickBaseBorder(el.borders);
+    if (uniformBorder && uniformBorder.width > 0 && uniformBorder.color && (uniformBorder.color.alpha ?? 1) > 0.001) {
+      lnXml = buildLineXml(uniformBorder, metrics, opacity);
+    }
+  }
+
+  const shadowXml = buildOuterShadowXml(el.shadow, metrics, opacity);
+
+  return {
+    nextId: id + 1,
+    xml:
+      `<p:pic>` +
+        `<p:nvPicPr>` +
+          `<p:cNvPr id="${id}" name="${escapeXml(el.name || 'Imagem')}">${hlink}</p:cNvPr>` +
+          `<p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr>` +
+          `<p:nvPr/>` +
+        `</p:nvPicPr>` +
+        `<p:blipFill>` +
+          blipXml +
+          srcRectXml +
+          `<a:stretch><a:fillRect/></a:stretch>` +
+        `</p:blipFill>` +
+        `<p:spPr>` +
+          `<a:xfrm><a:off x="${x}" y="${y}"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm>` +
+          geomXml +
+          lnXml +
+          shadowXml +
+        `</p:spPr>` +
+      `</p:pic>`,
+  };
+}
+
 function buildSvgIconXml(el, id, metrics, embedRelId) {
   const x = pxToEmuX(el.x, metrics);
   const y = pxToEmuY(el.y, metrics);
@@ -602,16 +675,19 @@ export async function generatePptx(deckData) {
   const slides = Array.isArray(deckData?.slides) ? deckData.slides : [];
   const metrics = computeSlideMetrics(viewport.width, viewport.height, aspectMode);
 
-  // Deduplicate PNG media across all slides
+  // Deduplicate image media across all slides (PNG, JPEG, GIF)
   const mediaByKey = new Map();
   const mediaEntries = [];
+  const usedMediaTypes = new Map();
   const registerMedia = (dataUrl) => {
     if (!dataUrl) return null;
     if (mediaByKey.has(dataUrl)) return mediaByKey.get(dataUrl);
+    const { ext, contentType } = parseImageDataUrlInfo(dataUrl);
     const index = mediaEntries.length + 1;
-    const fileName = `image${index}.png`;
+    const fileName = `image${index}.${ext}`;
     const bytes = base64ToUint8Array(dataUrl);
     mediaEntries.push({ name: `ppt/media/${fileName}`, data: bytes, store: true });
+    usedMediaTypes.set(ext, contentType);
     mediaByKey.set(dataUrl, fileName);
     return fileName;
   };
@@ -665,6 +741,18 @@ export async function generatePptx(deckData) {
         const res = buildTextXml(el, nextShapeId, metrics, addSlideJumpRel);
         shapeXmlParts.push(res.xml);
         nextShapeId = res.nextId;
+      } else if (el.type === 'image') {
+        const fileName = registerMedia(el.dataUrl);
+        if (fileName) {
+          const rId = addImageRel(fileName);
+          const res = buildImageXml(el, nextShapeId, metrics, rId, addSlideJumpRel);
+          shapeXmlParts.push(res.xml);
+          nextShapeId = res.nextId;
+        } else {
+          const res = buildImagePlaceholderXml(el, nextShapeId, metrics, addSlideJumpRel);
+          shapeXmlParts.push(res.xml);
+          nextShapeId = res.nextId;
+        }
       } else if (el.type === 'image-placeholder') {
         const res = buildImagePlaceholderXml(el, nextShapeId, metrics, addSlideJumpRel);
         shapeXmlParts.push(res.xml);
@@ -725,12 +813,16 @@ export async function generatePptx(deckData) {
     slideIdLst.push(`<p:sldId id="${256 + i}" r:id="${presRelId}"/>`);
   }
 
+  const mediaDefaultTypesXml = Array.from(usedMediaTypes.entries())
+    .map(([ext, contentType]) => `<Default Extension="${ext}" ContentType="${contentType}"/>`)
+    .join('');
+
   const contentTypesXml =
     `${XML_HEADER}` +
     `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
       `<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>` +
       `<Default Extension="xml" ContentType="application/xml"/>` +
-      (mediaEntries.length > 0 ? `<Default Extension="png" ContentType="image/png"/>` : '') +
+      mediaDefaultTypesXml +
       `<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>` +
       `<Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>` +
       `<Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>` +

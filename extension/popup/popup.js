@@ -99,6 +99,170 @@ function triggerDownload(bytes, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
 
+const NATIVE_PPTX_MIME = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/gif']);
+const MAX_HD_DIM = 4096;
+
+function blobToDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : null);
+    reader.onerror = () => reject(reader.error || new Error('FileReader failed'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function fetchExternalImageHd(url) {
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    if (!blob || blob.size === 0) return null;
+    const mime = (blob.type || '').split(';')[0].trim().toLowerCase();
+
+    if (NATIVE_PPTX_MIME.has(mime)) {
+      const dataUrl = await blobToDataUrl(blob);
+      let naturalWidth = 0;
+      let naturalHeight = 0;
+      if (typeof createImageBitmap === 'function') {
+        try {
+          const bmp = await createImageBitmap(blob);
+          naturalWidth = bmp.width;
+          naturalHeight = bmp.height;
+          if (typeof bmp.close === 'function') bmp.close();
+        } catch (_) {}
+      }
+      return dataUrl ? { dataUrl, naturalWidth, naturalHeight } : null;
+    }
+
+    // Non-native format (WebP, AVIF, SVG, etc.) -> lossless HD PNG
+    let drawable = null;
+    let naturalWidth = 0;
+    let naturalHeight = 0;
+    let cleanup = null;
+
+    if (typeof createImageBitmap === 'function' && mime !== 'image/svg+xml') {
+      try {
+        const bmp = await createImageBitmap(blob);
+        drawable = bmp;
+        naturalWidth = bmp.width;
+        naturalHeight = bmp.height;
+        cleanup = () => { if (typeof bmp.close === 'function') bmp.close(); };
+      } catch (_) {}
+    }
+
+    if (!drawable) {
+      const objUrl = URL.createObjectURL(blob);
+      try {
+        const img = await new Promise((resolve, reject) => {
+          const el = new Image();
+          el.onload = () => resolve(el);
+          el.onerror = reject;
+          el.src = objUrl;
+        });
+        drawable = img;
+        naturalWidth = img.naturalWidth || img.width || 0;
+        naturalHeight = img.naturalHeight || img.height || 0;
+        cleanup = () => URL.revokeObjectURL(objUrl);
+      } catch (_) {
+        URL.revokeObjectURL(objUrl);
+        return null;
+      }
+    }
+
+    try {
+      if (!(naturalWidth > 0 && naturalHeight > 0)) return null;
+      const scale = Math.min(1, MAX_HD_DIM / Math.max(naturalWidth, naturalHeight));
+      const cw = Math.max(1, Math.round(naturalWidth * scale));
+      const ch = Math.max(1, Math.round(naturalHeight * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = cw;
+      canvas.height = ch;
+      const ctx = canvas.getContext('2d');
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(drawable, 0, 0, cw, ch);
+      return { dataUrl: canvas.toDataURL('image/png'), naturalWidth, naturalHeight };
+    } finally {
+      if (cleanup) cleanup();
+    }
+  } catch (_) {
+    return null;
+  }
+}
+
+function recomputePlacementForPopup(el, naturalWidth, naturalHeight) {
+  const boxX = el.boxX ?? el.x;
+  const boxY = el.boxY ?? el.y;
+  const boxWidth = el.boxWidth ?? el.width;
+  const boxHeight = el.boxHeight ?? el.height;
+  if (!(boxWidth > 0 && boxHeight > 0 && naturalWidth > 0 && naturalHeight > 0)) return;
+  const fit = String(el.objectFit || 'fill').trim().toLowerCase();
+  if (fit === 'contain' || fit === 'scale-down') {
+    let scale = Math.min(boxWidth / naturalWidth, boxHeight / naturalHeight);
+    if (fit === 'scale-down') scale = Math.min(1, scale);
+    const w = naturalWidth * scale;
+    const h = naturalHeight * scale;
+    el.x = boxX + (boxWidth - w) / 2;
+    el.y = boxY + (boxHeight - h) / 2;
+    el.width = w;
+    el.height = h;
+    el.crop = null;
+  } else if (fit === 'cover') {
+    const scale = Math.max(boxWidth / naturalWidth, boxHeight / naturalHeight);
+    const scaledW = naturalWidth * scale;
+    const scaledH = naturalHeight * scale;
+    const excessW = Math.max(0, scaledW - boxWidth);
+    const excessH = Math.max(0, scaledH - boxHeight);
+    const l = Math.min(99999, Math.max(0, Math.round(((excessW * 0.5) / scaledW) * 100000)));
+    const r = Math.min(99999, Math.max(0, Math.round(((excessW * 0.5) / scaledW) * 100000)));
+    const t = Math.min(99999, Math.max(0, Math.round(((excessH * 0.5) / scaledH) * 100000)));
+    const b = Math.min(99999, Math.max(0, Math.round(((excessH * 0.5) / scaledH) * 100000)));
+    el.x = boxX;
+    el.y = boxY;
+    el.width = boxWidth;
+    el.height = boxHeight;
+    el.crop = l > 0 || t > 0 || r > 0 || b > 0 ? { l, t, r, b } : null;
+  }
+}
+
+async function resolveExternalImages(deckData) {
+  const pending = [];
+  for (const slide of deckData.slides || []) {
+    for (const el of slide.elements || []) {
+      if (el && el.type === 'image' && !el.dataUrl && el.sourceUrl) {
+        pending.push(el);
+      }
+    }
+  }
+  if (pending.length === 0) return;
+
+  progressBar.style.width = '90%';
+  progressText.textContent = `Baixando ${pending.length} ${pending.length === 1 ? 'imagem externa' : 'imagens externas'} em HD...`;
+
+  const urlCache = new Map();
+  const uniqueUrls = [...new Set(pending.map((el) => el.sourceUrl))];
+  await Promise.all(
+    uniqueUrls.map(async (url) => {
+      urlCache.set(url, await fetchExternalImageHd(url));
+    })
+  );
+
+  for (const el of pending) {
+    const resolved = urlCache.get(el.sourceUrl);
+    if (resolved && resolved.dataUrl) {
+      el.dataUrl = resolved.dataUrl;
+      if ((!(el.naturalWidth > 0) || !(el.naturalHeight > 0)) && resolved.naturalWidth > 0 && resolved.naturalHeight > 0) {
+        el.naturalWidth = resolved.naturalWidth;
+        el.naturalHeight = resolved.naturalHeight;
+        recomputePlacementForPopup(el, resolved.naturalWidth, resolved.naturalHeight);
+      }
+    } else {
+      el.type = 'image-placeholder';
+      el.placeholderText = 'inclua sua imagem aqui';
+    }
+  }
+}
+
 openExtSettingsBtn.addEventListener('click', () => {
   const isEdge = navigator.userAgent.includes('Edg/');
   const base = isEdge ? 'edge://extensions/' : 'chrome://extensions/';
@@ -153,6 +317,8 @@ exportForm.addEventListener('submit', async (e) => {
     if (!deckData || !Array.isArray(deckData.slides) || deckData.slides.length === 0) {
       throw new Error('Nenhum slide pôde ser extraído desta página.');
     }
+
+    await resolveExternalImages(deckData);
 
     progressBar.style.width = '94%';
     progressText.textContent = 'Empacotando arquivo .pptx...';

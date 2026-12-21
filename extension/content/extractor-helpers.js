@@ -498,12 +498,139 @@
     return hasPrimitive;
   }
 
+  function parseCssBackgroundUrl(bgImage) {
+    if (!bgImage || typeof bgImage !== 'string') return null;
+    const trimmed = bgImage.trim();
+    if (!trimmed || trimmed === 'none') return null;
+    const match = trimmed.match(/url\(\s*(?:"([^"]+)"|'([^']+)'|([^)"'\s]+))\s*\)/i);
+    if (!match) return null;
+    const url = (match[1] || match[2] || match[3] || '').trim();
+    return url || null;
+  }
+
+  function parseObjectPositionAxis(token, fallback = 0.5) {
+    if (!token) return fallback;
+    const t = String(token).trim().toLowerCase();
+    if (t === 'left' || t === 'top') return 0;
+    if (t === 'center') return 0.5;
+    if (t === 'right' || t === 'bottom') return 1;
+    if (t.endsWith('%')) {
+      const val = parseFloat(t.slice(0, -1));
+      if (Number.isFinite(val)) return clamp(val / 100, 0, 1);
+    }
+    return fallback;
+  }
+
+  function parseObjectPosition(posStr) {
+    if (!posStr || typeof posStr !== 'string') return { posX: 0.5, posY: 0.5 };
+    const tokens = posStr.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) return { posX: 0.5, posY: 0.5 };
+    if (tokens.length === 1) {
+      if (tokens[0] === 'top' || tokens[0] === 'bottom') {
+        return { posX: 0.5, posY: parseObjectPositionAxis(tokens[0], 0.5) };
+      }
+      return { posX: parseObjectPositionAxis(tokens[0], 0.5), posY: 0.5 };
+    }
+    // Handle swapped keywords like "top left"
+    const t0 = tokens[0];
+    const t1 = tokens[1];
+    if ((t0 === 'top' || t0 === 'bottom') && (t1 === 'left' || t1 === 'right' || t1 === 'center')) {
+      return { posX: parseObjectPositionAxis(t1, 0.5), posY: parseObjectPositionAxis(t0, 0.5) };
+    }
+    return { posX: parseObjectPositionAxis(t0, 0.5), posY: parseObjectPositionAxis(t1, 0.5) };
+  }
+
+  function computeImagePlacement({
+    boxX = 0,
+    boxY = 0,
+    boxWidth = 0,
+    boxHeight = 0,
+    naturalWidth = 0,
+    naturalHeight = 0,
+    objectFit = 'fill',
+    objectPosition = '50% 50%',
+  }) {
+    if (!(boxWidth > 0 && boxHeight > 0)) {
+      return { x: boxX, y: boxY, width: Math.max(0, boxWidth), height: Math.max(0, boxHeight), crop: null };
+    }
+    if (!(naturalWidth > 0 && naturalHeight > 0)) {
+      return { x: boxX, y: boxY, width: boxWidth, height: boxHeight, crop: null };
+    }
+
+    const fit = String(objectFit || 'fill').trim().toLowerCase();
+    const { posX, posY } = parseObjectPosition(objectPosition);
+
+    if (fit === 'contain' || fit === 'scale-down') {
+      let scale = Math.min(boxWidth / naturalWidth, boxHeight / naturalHeight);
+      if (fit === 'scale-down') scale = Math.min(1, scale);
+      const w = naturalWidth * scale;
+      const h = naturalHeight * scale;
+      return {
+        x: boxX + (boxWidth - w) * posX,
+        y: boxY + (boxHeight - h) * posY,
+        width: w,
+        height: h,
+        crop: null,
+      };
+    }
+
+    if (fit === 'cover') {
+      const scale = Math.max(boxWidth / naturalWidth, boxHeight / naturalHeight);
+      const scaledW = naturalWidth * scale;
+      const scaledH = naturalHeight * scale;
+      const excessW = Math.max(0, scaledW - boxWidth);
+      const excessH = Math.max(0, scaledH - boxHeight);
+      const l = clamp(Math.round(((excessW * posX) / scaledW) * 100000), 0, 99999);
+      const r = clamp(Math.round(((excessW * (1 - posX)) / scaledW) * 100000), 0, 99999);
+      const t = clamp(Math.round(((excessH * posY) / scaledH) * 100000), 0, 99999);
+      const b = clamp(Math.round(((excessH * (1 - posY)) / scaledH) * 100000), 0, 99999);
+      const crop = l > 0 || t > 0 || r > 0 || b > 0 ? { l, t, r, b } : null;
+      return { x: boxX, y: boxY, width: boxWidth, height: boxHeight, crop };
+    }
+
+    if (fit === 'none') {
+      let x = boxX;
+      let width = boxWidth;
+      let l = 0;
+      let r = 0;
+      if (naturalWidth <= boxWidth) {
+        width = naturalWidth;
+        x = boxX + (boxWidth - naturalWidth) * posX;
+      } else {
+        const excessW = naturalWidth - boxWidth;
+        l = clamp(Math.round(((excessW * posX) / naturalWidth) * 100000), 0, 99999);
+        r = clamp(Math.round(((excessW * (1 - posX)) / naturalWidth) * 100000), 0, 99999);
+      }
+
+      let y = boxY;
+      let height = boxHeight;
+      let t = 0;
+      let b = 0;
+      if (naturalHeight <= boxHeight) {
+        height = naturalHeight;
+        y = boxY + (boxHeight - naturalHeight) * posY;
+      } else {
+        const excessH = naturalHeight - boxHeight;
+        t = clamp(Math.round(((excessH * posY) / naturalHeight) * 100000), 0, 99999);
+        b = clamp(Math.round(((excessH * (1 - posY)) / naturalHeight) * 100000), 0, 99999);
+      }
+
+      const crop = l > 0 || t > 0 || r > 0 || b > 0 ? { l, t, r, b } : null;
+      return { x, y, width, height, crop };
+    }
+
+    // Default: fill
+    return { x: boxX, y: boxY, width: boxWidth, height: boxHeight, crop: null };
+  }
+
   globalThis.__html2pptHelpers = {
     parseCssLength,
     parseCssColor,
     parseLinearGradient,
     parseRadialGradient,
     parseBoxShadow,
+    parseCssBackgroundUrl,
+    computeImagePlacement,
     classifyControlAction,
     isPhotoSlotMeta,
     normalizeModalSignature,
