@@ -62,3 +62,49 @@ test('sortElementsByPaintOrder respects layerPriority, zIndex and domOrder', () 
   const sorted = H.sortElementsByPaintOrder(items).map((x) => x.id);
   assert.deepEqual([...sorted], ['bg', 'card1', 'card2', 'hdr', 'ctrl', 'modal', 'hit']);
 });
+
+test('computeSlideFrameBounds anchors to dedicated slide container and computes CSS scale', () => {
+  // Reference slide: 1280x720 scaled to 1024x576 inside a 1440x900 viewport
+  const bounds = H.computeSlideFrameBounds(
+    { left: 208, top: 162, width: 1024, height: 576 },
+    1280,
+    1440,
+    900,
+    true
+  );
+  assert.equal(bounds.originX, 208);
+  assert.equal(bounds.originY, 162);
+  assert.equal(bounds.width, 1024);
+  assert.equal(bounds.height, 576);
+  assert.equal(Math.round(bounds.cssScale * 100) / 100, 0.8);
+
+  // Non-dedicated fallback (document.body) uses full viewport with scale 1
+  const fallback = H.computeSlideFrameBounds(
+    { left: 0, top: 0, width: 1440, height: 900 },
+    1440,
+    1440,
+    900,
+    false
+  );
+  assert.deepEqual(fallback, { originX: 0, originY: 0, width: 1440, height: 900, cssScale: 1 });
+});
+
+test('canConvertSvgToNative distinguishes simple shape/text SVGs from complex path/gradient SVGs', () => {
+  // LEGO stack: <g>, <rect>, <text> without url() fills
+  assert.equal(
+    H.canConvertSvgToNative({ tagNames: ['g', 'rect', 'rect', 'text'], hasUrlPaint: false }),
+    true
+  );
+  // Connector arrow: <defs>, <linearGradient>, <path>
+  assert.equal(
+    H.canConvertSvgToNative({ tagNames: ['defs', 'lineargradient', 'path', 'path'], hasUrlPaint: true }),
+    false
+  );
+  // Rect with gradient url() fill should be rasterized to preserve gradient
+  assert.equal(
+    H.canConvertSvgToNative({ tagNames: ['defs', 'rect'], hasUrlPaint: true }),
+    false
+  );
+  // Empty SVG
+  assert.equal(H.canConvertSvgToNative({ tagNames: [], hasUrlPaint: false }), false);
+});

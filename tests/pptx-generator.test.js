@@ -235,12 +235,14 @@ test('generatePptx produces valid ECMA-376 OOXML package with actions, links, pl
     assert.equal(new Set(ids).size, ids.length, `Duplicate cNvPr IDs in ${sName}`);
   }
 
-  // Verify strict spPr child order on <p:sp>: xfrm -> prstGeom -> fill -> ln -> effectLst
+  // Verify strict spPr child order on <p:sp>: xfrm -> (prstGeom|custGeom) -> fill -> ln -> effectLst
   const spBlocks = [...s1Xml.matchAll(/<p:sp>[\s\S]*?<p:spPr>(.*?)<\/p:spPr>/g)].map((m) => m[1]);
   assert.ok(spBlocks.length >= 5);
   for (const block of spBlocks) {
     const iXfrm = block.indexOf('<a:xfrm>');
-    const iGeom = block.indexOf('<a:prstGeom');
+    const iPrst = block.indexOf('<a:prstGeom');
+    const iCust = block.indexOf('<a:custGeom');
+    const iGeom = iPrst >= 0 ? iPrst : iCust;
     const iLn = block.indexOf('<a:ln');
     const beforeLn = iLn >= 0 ? block.slice(0, iLn) : block;
     const fillCandidates = [
@@ -254,9 +256,51 @@ test('generatePptx produces valid ECMA-376 OOXML package with actions, links, pl
     if (iEff >= 0) assert.ok(iEff > iLn, `effectLst must come after ln in: ${block}`);
   }
 
-  // Verify asymmetric left border emitted as extra shape
-  assert.ok(s1Xml.includes('name="Borda left"'), 'Expected extra shape for asymmetric left border');
+  // Verify asymmetric left border on rounded card emitted as custGeom with cubic Bezier arcs
+  const leftBorderMatch = s1Xml.match(/<p:sp>[\s\S]*?name="Borda left"[\s\S]*?<\/p:sp>/);
+  assert.ok(leftBorderMatch, 'Expected extra shape for asymmetric left border');
+  assert.ok(leftBorderMatch[0].includes('<a:custGeom>'), 'Expected rounded asymmetric border to use custGeom');
+  assert.ok(leftBorderMatch[0].includes('<a:cubicBezTo>'), 'Expected rounded asymmetric border to use cubicBezTo curves');
 
   // Verify radial gradient emitted
   assert.ok(s1Xml.includes('<a:path path="circle">'), 'Expected radial gradient circle path');
+});
+
+test('asymmetric border on sharp card (borderRadius 0) falls back to prstGeom rect', async () => {
+  const bytes = await generatePptx({
+    title: 'Sharp Border Test',
+    aspectMode: '16:9',
+    viewport: { width: 1280, height: 720 },
+    slides: [
+      {
+        index: 1,
+        background: { color: { hex: 'FFFFFF', alpha: 1 } },
+        elements: [
+          {
+            type: 'shape',
+            name: 'sharp-card',
+            x: 40,
+            y: 40,
+            width: 300,
+            height: 150,
+            fillColor: { hex: 'F6FBF8', alpha: 1 },
+            borders: {
+              top: { width: 1, style: 'solid', color: { hex: 'CCE3D5', alpha: 1 } },
+              right: { width: 1, style: 'solid', color: { hex: 'CCE3D5', alpha: 1 } },
+              bottom: { width: 1, style: 'solid', color: { hex: 'CCE3D5', alpha: 1 } },
+              left: { width: 6, style: 'solid', color: { hex: '079D56', alpha: 1 } },
+            },
+            borderRadius: 0,
+          },
+        ],
+      },
+    ],
+  });
+
+  const entries = readZipEntries(bytes);
+  const s1Xml = new TextDecoder().decode(entries.get('ppt/slides/slide1.xml').data);
+  const leftBorderMatch = s1Xml.match(/<p:sp>[\s\S]*?name="Borda left"[\s\S]*?<\/p:sp>/);
+  assert.ok(leftBorderMatch, 'Expected extra shape for sharp asymmetric left border');
+  assert.ok(leftBorderMatch[0].includes('<a:prstGeom prst="rect">'), 'Expected sharp asymmetric border to use rect');
+  assert.equal(leftBorderMatch[0].includes('<a:custGeom>'), false);
 });

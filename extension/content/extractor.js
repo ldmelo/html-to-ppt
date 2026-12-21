@@ -78,9 +78,20 @@
     return Number.isFinite(z) ? z : 0;
   }
 
-  function parseBorders(cs) {
+  function scaleShadow(shadow, cssScale = 1) {
+    if (!shadow || cssScale === 1) return shadow;
+    return {
+      ...shadow,
+      offsetX: shadow.offsetX * cssScale,
+      offsetY: shadow.offsetY * cssScale,
+      blur: shadow.blur * cssScale,
+      spread: shadow.spread * cssScale,
+    };
+  }
+
+  function parseBorders(cs, cssScale = 1) {
     const make = (side) => {
-      const width = H.parseCssLength(cs[`border${side}Width`]);
+      const width = H.parseCssLength(cs[`border${side}Width`]) * cssScale;
       const style = (cs[`border${side}Style`] || 'none').toLowerCase();
       const color = H.parseCssColor(cs[`border${side}Color`]);
       if (!(width > 0) || style === 'none' || style === 'hidden' || !color || color.alpha <= 0.001) {
@@ -105,12 +116,12 @@
     );
   }
 
-  function parseBorderRadius(cs, width, height) {
+  function parseBorderRadius(cs, width, height, cssScale = 1) {
     const raw = [
-      H.parseCssLength(cs.borderTopLeftRadius),
-      H.parseCssLength(cs.borderTopRightRadius),
-      H.parseCssLength(cs.borderBottomRightRadius),
-      H.parseCssLength(cs.borderBottomLeftRadius),
+      H.parseCssLength(cs.borderTopLeftRadius) * cssScale,
+      H.parseCssLength(cs.borderTopRightRadius) * cssScale,
+      H.parseCssLength(cs.borderBottomRightRadius) * cssScale,
+      H.parseCssLength(cs.borderBottomLeftRadius) * cssScale,
     ];
     // Handle percentage-based border-radius like 50%
     const rawStr = cs.borderTopLeftRadius || '';
@@ -273,7 +284,7 @@
     return hasText;
   }
 
-  function collectRuns(node, runs, inheritedOpacity) {
+  function collectRuns(node, runs, inheritedOpacity, cssScale = 1) {
     for (const child of node.childNodes) {
       if (child.nodeType === 3) {
         const raw = child.nodeValue;
@@ -285,10 +296,10 @@
         const fontWeight = parseInt(cs.fontWeight, 10);
         const bold = Number.isFinite(fontWeight) ? fontWeight >= 600 : cs.fontWeight === 'bold';
         const color = H.parseCssColor(cs.color) || { hex: '14241C', alpha: 1 };
-        const letterSpacing = H.parseCssLength(cs.letterSpacing);
+        const letterSpacing = H.parseCssLength(cs.letterSpacing) * cssScale;
         runs.push({
           text: applyTextTransform(collapsed, cs.textTransform),
-          fontSize: H.parseCssLength(cs.fontSize) || 14,
+          fontSize: (H.parseCssLength(cs.fontSize) || 14) * cssScale,
           fontFamily: cs.fontFamily || 'Segoe UI',
           bold,
           italic: cs.fontStyle === 'italic' || cs.fontStyle === 'oblique',
@@ -302,7 +313,7 @@
           runs.push({ text: '\n' });
           continue;
         }
-        collectRuns(child, runs, inheritedOpacity);
+        collectRuns(child, runs, inheritedOpacity, cssScale);
       }
     }
   }
@@ -324,7 +335,7 @@
     return runs.filter((r) => r.text.length > 0);
   }
 
-  function getTextBounds(el, originX, originY) {
+  function getTextBounds(el, originX, originY, cssScale = 1) {
     try {
       const range = document.createRange();
       range.selectNodeContents(el);
@@ -341,14 +352,14 @@
 
     const rect = el.getBoundingClientRect();
     const cs = getComputedStyle(el);
-    const pl = H.parseCssLength(cs.paddingLeft);
-    const pr = H.parseCssLength(cs.paddingRight);
-    const pt = H.parseCssLength(cs.paddingTop);
-    const pb = H.parseCssLength(cs.paddingBottom);
-    const bl = H.parseCssLength(cs.borderLeftWidth);
-    const br = H.parseCssLength(cs.borderRightWidth);
-    const bt = H.parseCssLength(cs.borderTopWidth);
-    const bb = H.parseCssLength(cs.borderBottomWidth);
+    const pl = H.parseCssLength(cs.paddingLeft) * cssScale;
+    const pr = H.parseCssLength(cs.paddingRight) * cssScale;
+    const pt = H.parseCssLength(cs.paddingTop) * cssScale;
+    const pb = H.parseCssLength(cs.paddingBottom) * cssScale;
+    const bl = H.parseCssLength(cs.borderLeftWidth) * cssScale;
+    const br = H.parseCssLength(cs.borderRightWidth) * cssScale;
+    const bt = H.parseCssLength(cs.borderTopWidth) * cssScale;
+    const bb = H.parseCssLength(cs.borderBottomWidth) * cssScale;
     return {
       x: rect.left - originX + bl + pl,
       y: rect.top - originY + bt + pt,
@@ -363,11 +374,14 @@
       const cs = getComputedStyle(svgEl);
       const resolvedColor = cs.color || '#14241C';
       clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
-      const scale = 3;
       const w = Math.max(12, Math.round(width));
       const h = Math.max(12, Math.round(height));
-      clone.setAttribute('width', String(w * scale));
-      clone.setAttribute('height', String(h * scale));
+      const maxDim = Math.max(w, h, 1);
+      const scale = Math.min(3, Math.max(1.5, 2400 / maxDim));
+      const cw = Math.max(12, Math.round(w * scale));
+      const ch = Math.max(12, Math.round(h * scale));
+      clone.setAttribute('width', String(cw));
+      clone.setAttribute('height', String(ch));
 
       let markup = new XMLSerializer().serializeToString(clone);
       markup = markup.replace(/currentColor/gi, resolvedColor);
@@ -381,8 +395,8 @@
       });
 
       const canvas = document.createElement('canvas');
-      canvas.width = w * scale;
-      canvas.height = h * scale;
+      canvas.width = cw;
+      canvas.height = ch;
       const ctx = canvas.getContext('2d');
       ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
       return canvas.toDataURL('image/png');
@@ -391,27 +405,160 @@
     }
   }
 
-  function extractPseudoElement(el, pseudo, originX, originY, layerPriority, zBase, domOrderRef, elements) {
+  function extractSimpleSvgAsNative(svgEl, opts) {
+    const { originX, originY, elements, domOrderRef, layerPriority, elZ, effOpacity, cssScale } = opts;
+    const svgRect = svgEl.getBoundingClientRect();
+    let svgScale = cssScale || 1;
+    const vb = svgEl.viewBox && svgEl.viewBox.baseVal;
+    if (vb && vb.width > 0 && vb.height > 0 && svgRect.width > 0 && svgRect.height > 0) {
+      svgScale = Math.min(svgRect.width / vb.width, svgRect.height / vb.height);
+    }
+
+    const primitives = svgEl.querySelectorAll('rect, circle, ellipse, text');
+    let emitted = 0;
+
+    for (const node of primitives) {
+      const ncs = getComputedStyle(node);
+      if (ncs.display === 'none' || ncs.visibility === 'hidden') continue;
+      const nodeOpacity = parseFloat(ncs.opacity);
+      const localAlpha = Number.isFinite(nodeOpacity) ? nodeOpacity : 1;
+      if (localAlpha <= 0.01) continue;
+
+      const pr = node.getBoundingClientRect();
+      if (pr.width < 0.5 || pr.height < 0.5) continue;
+
+      const tag = node.tagName.toLowerCase();
+      const px = pr.left - originX;
+      const py = pr.top - originY;
+      const pw = pr.width;
+      const ph = pr.height;
+      const totalOpacity = effOpacity * localAlpha;
+
+      if (tag === 'rect' || tag === 'circle' || tag === 'ellipse') {
+        const fillAttr = node.getAttribute('fill');
+        const fill = fillAttr === 'none' ? null : H.parseCssColor(ncs.fill);
+        const strokeAttr = node.getAttribute('stroke');
+        const stroke = strokeAttr === 'none' ? null : H.parseCssColor(ncs.stroke);
+        const rawStrokeW = parseFloat(node.getAttribute('stroke-width')) || H.parseCssLength(ncs.strokeWidth) || 0;
+        const strokeWidth = stroke && stroke.alpha > 0.001 && rawStrokeW > 0 ? rawStrokeW * svgScale : 0;
+
+        if ((!fill || fill.alpha <= 0.001) && strokeWidth <= 0) continue;
+
+        const isCircle = tag === 'circle' || tag === 'ellipse';
+        let borderRadius = isCircle ? Math.min(pw, ph) / 2 : 0;
+        if (tag === 'rect') {
+          const rxAttr = parseFloat(node.getAttribute('rx') || node.getAttribute('ry') || '0');
+          if (Number.isFinite(rxAttr) && rxAttr > 0) {
+            borderRadius = Math.min(rxAttr * svgScale, Math.min(pw, ph) / 2);
+          }
+        }
+
+        const sideBorder =
+          strokeWidth > 0 && stroke
+            ? { width: strokeWidth, style: 'solid', color: stroke }
+            : { width: 0, style: 'none', color: null };
+
+        elements.push({
+          type: 'shape',
+          name: `SVG ${tag}`,
+          x: px,
+          y: py,
+          width: pw,
+          height: ph,
+          fillColor: fill && fill.alpha > 0.001 ? fill : null,
+          linearGradient: null,
+          radialGradient: null,
+          borders: { top: sideBorder, right: sideBorder, bottom: sideBorder, left: sideBorder },
+          borderRadius,
+          isCircle,
+          shadow: null,
+          opacity: totalOpacity,
+          layerPriority,
+          zIndex: elZ,
+          domOrder: domOrderRef.value++,
+        });
+        emitted++;
+      } else if (tag === 'text') {
+        const text = (node.textContent || '').replace(/\s+/g, ' ').trim();
+        if (!text) continue;
+
+        const fill = H.parseCssColor(ncs.fill) || H.parseCssColor(ncs.color) || { hex: '14241C', alpha: 1 };
+        const rawFontSize = parseFloat(node.getAttribute('font-size')) || H.parseCssLength(ncs.fontSize) || 13;
+        const fontSize = rawFontSize * svgScale;
+        const rawLetterSpacing = parseFloat(node.getAttribute('letter-spacing')) || H.parseCssLength(ncs.letterSpacing) || 0;
+        const letterSpacing = rawLetterSpacing * svgScale;
+        const fontWeight = parseInt(ncs.fontWeight, 10);
+        const bold = Number.isFinite(fontWeight) ? fontWeight >= 600 : ncs.fontWeight === 'bold';
+        const anchor = (node.getAttribute('text-anchor') || ncs.textAnchor || 'start').toLowerCase();
+        const textAlign = anchor === 'middle' ? 'center' : anchor === 'end' ? 'right' : 'left';
+
+        const padX = Math.max(4, pw * 0.08);
+        const boxW = pw + padX * 2;
+        const boxX = textAlign === 'center' ? px - padX : textAlign === 'right' ? px - padX * 2 : px;
+        const boxH = Math.max(ph, fontSize * 1.35);
+        const boxY = py - (boxH - ph) / 2;
+
+        elements.push({
+          type: 'text',
+          name: 'SVG text',
+          x: boxX,
+          y: boxY,
+          width: boxW,
+          height: boxH,
+          noPad: true,
+          textAlign,
+          valign: 'middle',
+          fontSize,
+          fontFamily: node.getAttribute('font-family') || ncs.fontFamily || 'Segoe UI',
+          paragraphs: [
+            {
+              align: textAlign,
+              runs: [
+                {
+                  text: applyTextTransform(text, ncs.textTransform),
+                  fontSize,
+                  fontFamily: node.getAttribute('font-family') || ncs.fontFamily || 'Segoe UI',
+                  bold,
+                  italic: ncs.fontStyle === 'italic' || ncs.fontStyle === 'oblique',
+                  color: { hex: fill.hex, alpha: fill.alpha * totalOpacity },
+                  letterSpacing,
+                },
+              ],
+            },
+          ],
+          opacity: 1,
+          layerPriority,
+          zIndex: elZ + 0.1,
+          domOrder: domOrderRef.value++,
+        });
+        emitted++;
+      }
+    }
+
+    return emitted > 0;
+  }
+
+  function extractPseudoElement(el, pseudo, originX, originY, layerPriority, zBase, domOrderRef, elements, cssScale = 1) {
     const ps = getComputedStyle(el, pseudo);
     if (!ps || ps.content === 'none' || ps.content === 'normal' || ps.display === 'none' || parseFloat(ps.opacity) <= 0.01) {
       return;
     }
     const bg = parseBackground(ps);
-    const borders = parseBorders(ps);
-    const shadow = H.parseBoxShadow(ps.boxShadow);
+    const borders = parseBorders(ps, cssScale);
+    const shadow = scaleShadow(H.parseBoxShadow(ps.boxShadow), cssScale);
     if (!hasVisualBox(ps, bg, borders, shadow)) return;
 
     const parentRect = el.getBoundingClientRect();
-    let w = H.parseCssLength(ps.width);
-    let h = H.parseCssLength(ps.height);
+    let w = H.parseCssLength(ps.width) * cssScale;
+    let h = H.parseCssLength(ps.height) * cssScale;
     if (w <= 0) {
       if (ps.left !== 'auto' && ps.right !== 'auto') {
-        w = parentRect.width - H.parseCssLength(ps.left) - H.parseCssLength(ps.right);
+        w = parentRect.width - (H.parseCssLength(ps.left) + H.parseCssLength(ps.right)) * cssScale;
       }
     }
     if (h <= 0) {
       if (ps.top !== 'auto' && ps.bottom !== 'auto') {
-        h = parentRect.height - H.parseCssLength(ps.top) - H.parseCssLength(ps.bottom);
+        h = parentRect.height - (H.parseCssLength(ps.top) + H.parseCssLength(ps.bottom)) * cssScale;
       }
     }
     if (!(w > 0.5 && h > 0.5)) return;
@@ -419,15 +566,15 @@
     let x = parentRect.left - originX;
     let y = parentRect.top - originY;
     if (ps.position === 'absolute') {
-      if (ps.left !== 'auto') x = parentRect.left - originX + H.parseCssLength(ps.left);
-      else if (ps.right !== 'auto') x = parentRect.right - originX - H.parseCssLength(ps.right) - w;
-      if (ps.top !== 'auto') y = parentRect.top - originY + H.parseCssLength(ps.top);
-      else if (ps.bottom !== 'auto') y = parentRect.bottom - originY - H.parseCssLength(ps.bottom) - h;
+      if (ps.left !== 'auto') x = parentRect.left - originX + H.parseCssLength(ps.left) * cssScale;
+      else if (ps.right !== 'auto') x = parentRect.right - originX - H.parseCssLength(ps.right) * cssScale - w;
+      if (ps.top !== 'auto') y = parentRect.top - originY + H.parseCssLength(ps.top) * cssScale;
+      else if (ps.bottom !== 'auto') y = parentRect.bottom - originY - H.parseCssLength(ps.bottom) * cssScale - h;
     } else {
       y = parentRect.top - originY + (parentRect.height - h) / 2;
     }
 
-    const { borderRadius, isCircle } = parseBorderRadius(ps, w, h);
+    const { borderRadius, isCircle } = parseBorderRadius(ps, w, h, cssScale);
     const zIndex = zBase + parseZIndex(ps);
     elements.push({
       type: 'shape',
@@ -454,6 +601,7 @@
     const {
       originX,
       originY,
+      cssScale = 1,
       elements,
       domOrderRef,
       layerPriority,
@@ -474,6 +622,17 @@
       if (cs.display === 'none' || cs.visibility === 'hidden') return;
       const localOpacity = parseFloat(cs.opacity);
       if (Number.isFinite(localOpacity) && localOpacity <= 0.01) return;
+
+      // Elements with display: contents generate no box of their own (0x0 rect),
+      // so skip box emission and traverse their child elements directly.
+      if (cs.display === 'contents') {
+        for (const child of el.childNodes) {
+          if (child.nodeType === 1) {
+            await walk(child, stackZ);
+          }
+        }
+        return;
+      }
 
       const rect = el.getBoundingClientRect();
       if (rect.width < 0.5 || rect.height < 0.5) return;
@@ -507,9 +666,9 @@
       // 1. Photo slots & <img>
       if (isElementPhotoSlot(el)) {
         const bg = parseBackground(cs);
-        const borders = parseBorders(cs);
-        const shadow = H.parseBoxShadow(cs.boxShadow);
-        const { borderRadius, isCircle } = parseBorderRadius(cs, width, height);
+        const borders = parseBorders(cs, cssScale);
+        const shadow = scaleShadow(H.parseBoxShadow(cs.boxShadow), cssScale);
+        const { borderRadius, isCircle } = parseBorderRadius(cs, width, height, cssScale);
         elements.push({
           type: 'image-placeholder',
           name: el.getAttribute('aria-label') || el.getAttribute('alt') || 'Imagem',
@@ -531,28 +690,51 @@
         return; // Do not descend into photo slot inner hints/overlays
       }
 
-      // 2. <svg>: small icons preserved as crisp PNG; large SVGs become image placeholder
+      // 2. <svg>: simple SVGs with shapes/text convert to native editable PowerPoint shapes;
+      // complex SVGs (paths, gradients, icons) rasterize to crisp PNG.
       if (el.tagName.toUpperCase() === 'SVG') {
         const maxDim = Math.max(width, height);
-        if (maxDim <= 48) {
-          const dataUrl = await rasterizeSvgToPng(el, width, height);
-          if (dataUrl) {
-            elements.push({
-              type: 'svg-icon',
-              name: 'Icone SVG',
-              x,
-              y,
-              width,
-              height,
-              dataUrl,
-              opacity: effOpacity,
-              layerPriority,
-              zIndex: elZ,
-              domOrder: domOrderRef.value++,
-            });
-            return;
-          }
+        const descendants = Array.from(el.querySelectorAll('*'));
+        const tagNames = descendants.map((n) => n.tagName.toLowerCase());
+        const hasText = tagNames.includes('text');
+        const hasUrlPaint = descendants.some((n) => {
+          const f = n.getAttribute('fill') || '';
+          const s = n.getAttribute('stroke') || '';
+          return f.includes('url(') || s.includes('url(');
+        });
+
+        if ((maxDim > 48 || hasText) && H.canConvertSvgToNative({ tagNames, hasUrlPaint })) {
+          const converted = extractSimpleSvgAsNative(el, {
+            originX,
+            originY,
+            elements,
+            domOrderRef,
+            layerPriority,
+            elZ,
+            effOpacity,
+            cssScale,
+          });
+          if (converted) return;
         }
+
+        const dataUrl = await rasterizeSvgToPng(el, width, height);
+        if (dataUrl) {
+          elements.push({
+            type: 'svg-icon',
+            name: maxDim <= 48 ? 'Icone SVG' : 'Ilustracao SVG',
+            x,
+            y,
+            width,
+            height,
+            dataUrl,
+            opacity: effOpacity,
+            layerPriority,
+            zIndex: elZ,
+            domOrder: domOrderRef.value++,
+          });
+          return;
+        }
+
         elements.push({
           type: 'image-placeholder',
           name: 'SVG',
@@ -573,10 +755,10 @@
 
       // 3. Emit shape for visual container
       const bg = parseBackground(cs);
-      const borders = parseBorders(cs);
-      const shadow = H.parseBoxShadow(cs.boxShadow);
+      const borders = parseBorders(cs, cssScale);
+      const shadow = scaleShadow(H.parseBoxShadow(cs.boxShadow), cssScale);
       if (hasVisualBox(cs, bg, borders, shadow)) {
-        const { borderRadius, isCircle } = parseBorderRadius(cs, width, height);
+        const { borderRadius, isCircle } = parseBorderRadius(cs, width, height, cssScale);
         elements.push({
           type: 'shape',
           name: el.className && typeof el.className === 'string' ? el.className.split(' ')[0] : el.tagName,
@@ -599,18 +781,19 @@
       }
 
       // 4. Pseudo-element ::before
-      extractPseudoElement(el, '::before', originX, originY, layerPriority, elZ, domOrderRef, elements);
+      extractPseudoElement(el, '::before', originX, originY, layerPriority, elZ, domOrderRef, elements, cssScale);
 
       // 5. Text block extraction (flatten inline runs into one native text box)
       if (canFlattenTextRuns(el)) {
         const runs = [];
-        collectRuns(el, runs, effOpacity);
+        collectRuns(el, runs, effOpacity, cssScale);
         const trimmed = trimRunEdges(runs);
         if (trimmed.length > 0) {
-          const tb = getTextBounds(el, originX, originY);
-          const fontSize = H.parseCssLength(cs.fontSize) || 14;
+          const tb = getTextBounds(el, originX, originY, cssScale);
+          const rawFontSize = H.parseCssLength(cs.fontSize) || 14;
+          const fontSize = rawFontSize * cssScale;
           const lineHeightPx = H.parseCssLength(cs.lineHeight);
-          const lineHeightRatio = lineHeightPx > 0 ? lineHeightPx / fontSize : null;
+          const lineHeightRatio = lineHeightPx > 0 ? lineHeightPx / rawFontSize : null;
           let textAlign = (cs.textAlign || 'left').toLowerCase();
           if (textAlign === 'start') textAlign = 'left';
           if (textAlign === 'end') textAlign = 'right';
@@ -632,7 +815,7 @@
             domOrder: domOrderRef.value++,
           });
         }
-        extractPseudoElement(el, '::after', originX, originY, layerPriority, elZ, domOrderRef, elements);
+        extractPseudoElement(el, '::after', originX, originY, layerPriority, elZ, domOrderRef, elements, cssScale);
         return;
       }
 
@@ -648,7 +831,7 @@
               if (r && r.width > 0.5 && r.height > 0.5) {
                 const fontWeight = parseInt(cs.fontWeight, 10);
                 const color = H.parseCssColor(cs.color) || { hex: '14241C', alpha: 1 };
-                const fontSize = H.parseCssLength(cs.fontSize) || 14;
+                const fontSize = (H.parseCssLength(cs.fontSize) || 14) * cssScale;
                 elements.push({
                   type: 'text',
                   name: 'Texto',
@@ -671,7 +854,7 @@
                           bold: Number.isFinite(fontWeight) ? fontWeight >= 600 : cs.fontWeight === 'bold',
                           italic: cs.fontStyle === 'italic',
                           color: { hex: color.hex, alpha: color.alpha * effOpacity },
-                          letterSpacing: H.parseCssLength(cs.letterSpacing),
+                          letterSpacing: H.parseCssLength(cs.letterSpacing) * cssScale,
                         },
                       ],
                     },
@@ -690,7 +873,7 @@
       }
 
       // 7. Pseudo-element ::after
-      extractPseudoElement(el, '::after', originX, originY, layerPriority, elZ, domOrderRef, elements);
+      extractPseudoElement(el, '::after', originX, originY, layerPriority, elZ, domOrderRef, elements, cssScale);
     };
 
     await walk(rootEl, zOffset);
@@ -776,7 +959,7 @@
     return chosen;
   }
 
-  async function captureSlideFrame(slideEl, slideDeckStyle, controlsBar, options, originX, originY) {
+  async function captureSlideFrame(slideEl, slideDeckStyle, controlsBar, options, originX, originY, cssScale = 1) {
     const elements = [];
     const controlActionsOut = [];
     const domOrderRef = { value: 0 };
@@ -812,6 +995,7 @@
           await extractTree(child, {
             originX,
             originY,
+            cssScale: 1,
             elements,
             domOrderRef,
             layerPriority: 0,
@@ -829,6 +1013,7 @@
     await extractTree(slideEl, {
       originX,
       originY,
+      cssScale,
       elements,
       domOrderRef,
       layerPriority: 1,
@@ -850,6 +1035,7 @@
           await extractTree(child, {
             originX,
             originY,
+            cssScale: 1,
             elements,
             domOrderRef,
             layerPriority: 2,
@@ -868,6 +1054,7 @@
       await extractTree(controlsBar, {
         originX,
         originY,
+        cssScale: 1,
         elements,
         domOrderRef,
         layerPriority: 3,
@@ -1065,6 +1252,8 @@
 
     const vw = window.innerWidth;
     const vh = window.innerHeight;
+    let frameWidth = vw;
+    let frameHeight = vh;
 
     injectFreezeStyle();
     await nextFrame();
@@ -1079,9 +1268,30 @@
           await navigateToSlide(i, slideElements, controlsBar);
           await nextFrame();
           const slideEl = slideElements[i];
-          const frame = await captureSlideFrame(slideEl, deckStyle, controlsBar, opts, 0, 0);
+          const isDedicated = Boolean(slideEl && slideEl !== document.body && slideEl !== document.documentElement);
+          const hasExternalControls = Boolean(opts.keepControls && controlsBar && !slideEl.contains(controlsBar));
+          const bounds = H.computeSlideFrameBounds(
+            slideEl.getBoundingClientRect(),
+            slideEl.offsetWidth,
+            vw,
+            vh,
+            isDedicated && !hasExternalControls
+          );
+          if (i === 0) {
+            frameWidth = bounds.width;
+            frameHeight = bounds.height;
+          }
+          const frame = await captureSlideFrame(
+            slideEl,
+            deckStyle,
+            controlsBar,
+            opts,
+            bounds.originX,
+            bounds.originY,
+            bounds.cssScale
+          );
           const modalCaptures = opts.includeModals
-            ? await captureModalsForSlide(slideEl, controlsBar, 0, 0)
+            ? await captureModalsForSlide(slideEl, controlsBar, bounds.originX, bounds.originY)
             : [];
           baseSlides.push({
             background: frame.background,
@@ -1096,8 +1306,27 @@
           const slideEl = slideElements[i];
           slideEl.scrollIntoView({ behavior: 'instant', block: 'start' });
           await nextFrame();
-          const r = slideEl.getBoundingClientRect();
-          const frame = await captureSlideFrame(slideEl, deckStyle, controlsBar, opts, r.left, r.top);
+          const isDedicated = Boolean(slideEl && slideEl !== document.body && slideEl !== document.documentElement);
+          const bounds = H.computeSlideFrameBounds(
+            slideEl.getBoundingClientRect(),
+            slideEl.offsetWidth,
+            vw,
+            vh,
+            isDedicated
+          );
+          if (i === 0) {
+            frameWidth = bounds.width;
+            frameHeight = bounds.height;
+          }
+          const frame = await captureSlideFrame(
+            slideEl,
+            deckStyle,
+            controlsBar,
+            opts,
+            bounds.originX,
+            bounds.originY,
+            bounds.cssScale
+          );
           baseSlides.push({
             background: frame.background,
             elements: frame.elements,
@@ -1107,9 +1336,27 @@
       } else {
         sendProgress(1, 1, 'Extraindo apresentação...');
         const root = slideElements[0] || document.body;
-        const frame = await captureSlideFrame(root, 'single', controlsBar, opts, 0, 0);
+        const isDedicated = Boolean(slideElements[0] && root !== document.body && root !== document.documentElement);
+        const bounds = H.computeSlideFrameBounds(
+          root.getBoundingClientRect(),
+          root.offsetWidth,
+          vw,
+          vh,
+          isDedicated
+        );
+        frameWidth = bounds.width;
+        frameHeight = bounds.height;
+        const frame = await captureSlideFrame(
+          root,
+          'single',
+          controlsBar,
+          opts,
+          bounds.originX,
+          bounds.originY,
+          bounds.cssScale
+        );
         const modalCaptures = opts.includeModals
-          ? await captureModalsForSlide(root, controlsBar, 0, 0)
+          ? await captureModalsForSlide(root, controlsBar, bounds.originX, bounds.originY)
           : [];
         baseSlides.push({
           background: frame.background,
@@ -1205,7 +1452,7 @@
     return {
       title: document.title || 'Apresentação',
       aspectMode: opts.aspectMode,
-      viewport: { width: vw, height: vh },
+      viewport: { width: frameWidth, height: frameHeight },
       baseSlideCount: baseSlides.length,
       modalSlideCount: finalSlides.length - baseSlides.length,
       slides: finalSlides,

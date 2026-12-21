@@ -151,6 +151,120 @@ function buildHlinkXml(targetSlideIndex, controlAction, addSlideJumpRel) {
   return '';
 }
 
+function buildRoundedAccentBorderXml(side, el, id, metrics, opacity) {
+  const rPx = Math.min(el.borderRadius || 0, (el.width || 0) / 2, (el.height || 0) / 2);
+  const wPx = side.b.width;
+  const isVertical = side.key === 'left' || side.key === 'right';
+  const stripPx = Math.max(wPx, rPx);
+
+  let sx, sy, scx, scy;
+  if (side.key === 'left') {
+    sx = pxToEmuX(el.x, metrics);
+    sy = pxToEmuY(el.y, metrics);
+    scx = Math.max(1, pxToEmuSize(stripPx, metrics));
+    scy = Math.max(1, pxToEmuSize(el.height, metrics));
+  } else if (side.key === 'right') {
+    sx = pxToEmuX(el.x + el.width - stripPx, metrics);
+    sy = pxToEmuY(el.y, metrics);
+    scx = Math.max(1, pxToEmuSize(stripPx, metrics));
+    scy = Math.max(1, pxToEmuSize(el.height, metrics));
+  } else if (side.key === 'top') {
+    sx = pxToEmuX(el.x, metrics);
+    sy = pxToEmuY(el.y, metrics);
+    scx = Math.max(1, pxToEmuSize(el.width, metrics));
+    scy = Math.max(1, pxToEmuSize(stripPx, metrics));
+  } else {
+    sx = pxToEmuX(el.x, metrics);
+    sy = pxToEmuY(el.y + el.height - stripPx, metrics);
+    scx = Math.max(1, pxToEmuSize(el.width, metrics));
+    scy = Math.max(1, pxToEmuSize(stripPx, metrics));
+  }
+
+  // Canonical coordinates are defined for a 'left' strip of width=thickDim, height=longDim,
+  // then mapped to right/top/bottom via exact reflection/transposition.
+  const thickDim = isVertical ? scx : scy;
+  const longDim = isVertical ? scy : scx;
+  const adjStartPx = isVertical ? (el.borders?.top?.width || 0) : (el.borders?.left?.width || 0);
+  const adjEndPx = isVertical ? (el.borders?.bottom?.width || 0) : (el.borders?.right?.width || 0);
+
+  const R = Math.min(Math.round(rPx * metrics.scale), thickDim, Math.floor(longDim / 2));
+  const W = Math.min(Math.round(wPx * metrics.scale), thickDim);
+  const bStart = Math.min(Math.round(adjStartPx * metrics.scale), R);
+  const bEnd = Math.min(Math.round(adjEndPx * metrics.scale), R);
+
+  const K = 0.55228475;
+  const rx = Math.max(0, R - W);
+  const ryStart = Math.max(0, R - bStart);
+  const ryEnd = Math.max(0, R - bEnd);
+
+  const mapPt = (u, v) => {
+    let px, py;
+    if (side.key === 'left') {
+      px = u;
+      py = v;
+    } else if (side.key === 'right') {
+      px = scx - u;
+      py = v;
+    } else if (side.key === 'top') {
+      px = v;
+      py = u;
+    } else {
+      px = v;
+      py = scy - u;
+    }
+    return `<a:pt x="${Math.round(px)}" y="${Math.round(py)}"/>`;
+  };
+
+  const cmds = [];
+  cmds.push(`<a:moveTo>${mapPt(R, 0)}</a:moveTo>`);
+  cmds.push(`<a:cubicBezTo>${mapPt(R - K * R, 0)}${mapPt(0, R - K * R)}${mapPt(0, R)}</a:cubicBezTo>`);
+  cmds.push(`<a:lnTo>${mapPt(0, longDim - R)}</a:lnTo>`);
+  cmds.push(`<a:cubicBezTo>${mapPt(0, longDim - R + K * R)}${mapPt(R - K * R, longDim)}${mapPt(R, longDim)}</a:cubicBezTo>`);
+
+  if (W > R) {
+    cmds.push(`<a:lnTo>${mapPt(W, longDim)}</a:lnTo>`);
+    cmds.push(`<a:lnTo>${mapPt(W, longDim - bEnd)}</a:lnTo>`);
+  } else {
+    cmds.push(`<a:lnTo>${mapPt(R, longDim - bEnd)}</a:lnTo>`);
+  }
+
+  if (rx > 0 && ryEnd > 0) {
+    cmds.push(`<a:cubicBezTo>${mapPt(R - K * rx, longDim - bEnd)}${mapPt(W, longDim - R + K * ryEnd)}${mapPt(W, longDim - R)}</a:cubicBezTo>`);
+  } else {
+    cmds.push(`<a:lnTo>${mapPt(W, longDim - R)}</a:lnTo>`);
+  }
+
+  cmds.push(`<a:lnTo>${mapPt(W, R)}</a:lnTo>`);
+
+  if (rx > 0 && ryStart > 0) {
+    cmds.push(`<a:cubicBezTo>${mapPt(W, R - K * ryStart)}${mapPt(R - K * rx, bStart)}${mapPt(R, bStart)}</a:cubicBezTo>`);
+  } else {
+    cmds.push(`<a:lnTo>${mapPt(W, bStart)}</a:lnTo>`);
+  }
+
+  cmds.push(`<a:close/>`);
+
+  return (
+    `<p:sp>` +
+      `<p:nvSpPr>` +
+        `<p:cNvPr id="${id}" name="${escapeXml(`Borda ${side.key}`)}"/>` +
+        `<p:cNvSpPr/>` +
+        `<p:nvPr/>` +
+      `</p:nvSpPr>` +
+      `<p:spPr>` +
+        `<a:xfrm><a:off x="${sx}" y="${sy}"/><a:ext cx="${scx}" cy="${scy}"/></a:xfrm>` +
+        `<a:custGeom>` +
+          `<a:avLst/><a:gdLst/><a:ahLst/><a:cxnLst/>` +
+          `<a:rect l="0" t="0" r="r" b="b"/>` +
+          `<a:pathLst><a:path w="${scx}" h="${scy}">${cmds.join('')}</a:path></a:pathLst>` +
+        `</a:custGeom>` +
+        `<a:solidFill>${buildSrgbClrXml(side.b.color, opacity)}</a:solidFill>` +
+        `<a:ln><a:noFill/></a:ln>` +
+      `</p:spPr>` +
+    `</p:sp>`
+  );
+}
+
 function buildShapeXml(el, id, metrics, addSlideJumpRel) {
   const x = pxToEmuX(el.x, metrics);
   const y = pxToEmuY(el.y, metrics);
@@ -198,6 +312,10 @@ function buildShapeXml(el, id, metrics, addSlideJumpRel) {
     for (const side of sides) {
       if (!side.b || !(side.b.width > 0) || !side.b.color || (side.b.color.alpha ?? 1) <= 0.001) continue;
       if (baseSig && borderSignature(side.b) === baseSig) continue;
+      if (el.borderRadius > 0.5 && !el.isCircle) {
+        pieces.push(buildRoundedAccentBorderXml(side, el, nextId++, metrics, opacity));
+        continue;
+      }
       const sx = pxToEmuX(side.x, metrics);
       const sy = pxToEmuY(side.y, metrics);
       const scx = Math.max(1, pxToEmuSize(side.w, metrics));

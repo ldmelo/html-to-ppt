@@ -448,6 +448,56 @@
     });
   }
 
+  function computeSlideFrameBounds(rect, offsetWidth, windowWidth, windowHeight, isDedicatedSlide) {
+    if (isDedicatedSlide && rect && rect.width >= 200 && rect.height >= 150) {
+      const rawScale = offsetWidth > 0 ? rect.width / offsetWidth : 1;
+      const cssScale =
+        Number.isFinite(rawScale) && rawScale >= 0.1 && rawScale <= 10 && Math.abs(rawScale - 1) >= 0.005
+          ? rawScale
+          : 1;
+      return {
+        originX: rect.left,
+        originY: rect.top,
+        width: rect.width,
+        height: rect.height,
+        cssScale,
+      };
+    }
+    return {
+      originX: 0,
+      originY: 0,
+      width: windowWidth,
+      height: windowHeight,
+      cssScale: 1,
+    };
+  }
+
+  const SIMPLE_SVG_ALLOWED_TAGS = new Set([
+    'g',
+    'rect',
+    'circle',
+    'ellipse',
+    'text',
+    'tspan',
+    'title',
+    'desc',
+    'defs',
+  ]);
+  const SIMPLE_SVG_PRIMITIVE_TAGS = new Set(['rect', 'circle', 'ellipse', 'text']);
+
+  function canConvertSvgToNative(meta) {
+    if (!meta || meta.hasUrlPaint) return false;
+    const tags = Array.isArray(meta.tagNames) ? meta.tagNames : [];
+    if (tags.length === 0) return false;
+    let hasPrimitive = false;
+    for (const raw of tags) {
+      const tag = String(raw || '').toLowerCase();
+      if (!SIMPLE_SVG_ALLOWED_TAGS.has(tag)) return false;
+      if (SIMPLE_SVG_PRIMITIVE_TAGS.has(tag)) hasPrimitive = true;
+    }
+    return hasPrimitive;
+  }
+
   globalThis.__html2pptHelpers = {
     parseCssLength,
     parseCssColor,
@@ -459,6 +509,8 @@
     normalizeModalSignature,
     deduplicateModalCaptures,
     sortElementsByPaintOrder,
+    computeSlideFrameBounds,
+    canConvertSvgToNative,
   };
 })();
 
